@@ -1,0 +1,21 @@
+name: Cloud Automated Outreach
+
+on:
+  schedule:
+    - cron: '0 10 * * *' # Automatically runs every day at 10:00 AM UTC
+  workflow_dispatch:     # Allows manual trigger anytime from browser
+
+jobs:
+  run-outreach:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm install
+      - name: Run Script
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASS: ${{ secrets.GMAIL_APP_PASS }}
+        run: node scripts/auto-outreach.js
