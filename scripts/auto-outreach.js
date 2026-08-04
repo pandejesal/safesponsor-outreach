@@ -58,7 +58,7 @@ async function fetchBrandDomains(query) {
           const parsed = new URL(item.link);
           const hostname = parsed.hostname.replace(/^www\./, '');
           // Exclude search engine and social media domains
-          if (['myshopify.com', 'google.com', 'instagram.com', 'facebook.com', 'youtube.com'].includes(hostname)) {
+          if (['myshopify.com', 'shopify.com', 'google.com', 'instagram.com', 'facebook.com', 'youtube.com', 'tiktok.com', 'twitter.com', 'x.com', 'amazon.com', 'etsy.com', 'walmart.com', 'pinterest.com', 'linkedin.com'].includes(hostname)) {
             return null;
           }
           return hostname;
