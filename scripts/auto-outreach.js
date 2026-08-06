@@ -19,7 +19,17 @@ if (!GMAIL_USER || !GMAIL_APP_PASS) {
 const transporter = nodemailer.createTransport({
   service: 'gmail',
   auth: { user: GMAIL_USER, pass: GMAIL_APP_PASS },
+  connectionTimeout: 30000,
+  socketTimeout: 60000,
 });
+
+// Global watchdog: force-exit if the pipeline ever hangs (network/DNS/SMTP stalls)
+const WATCHDOG_MS = 110 * 60 * 1000; // 110 minutes (< workflow timeout of 120)
+setTimeout(() => {
+  console.error('[WATCHDOG] Pipeline exceeded time budget; force-exiting.');
+  process.exit(1);
+}, WATCHDOG_MS);
+setInterval(() => console.log('[HEARTBEAT] Pipeline alive...'), 10 * 60 * 1000).unref();
 
 // Email Variations (Reflecting Exact $10 / $25 / $199 Pricing & URL)
 const EMAIL_VARIATIONS = [
@@ -71,7 +81,8 @@ async function fetchBrandDomains(query) {
         'Cookie': 'SRCHHPGUSR=SRCHLANG=en; _EDGE_S=mkt=en-us',
         'Accept-Language': 'en-US,en;q=0.9'
       },
-      timeout: 15000
+      timeout: 20000,
+      signal: AbortSignal.timeout(20000)
     });
 
     const xml = response.data;
@@ -105,7 +116,8 @@ async function fetchBrandDomainsDuckDuckGo(query) {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36'
       },
-      timeout: 15000
+      timeout: 20000,
+      signal: AbortSignal.timeout(20000)
     });
 
     const html = response.data;
@@ -196,7 +208,13 @@ async function run() {
   console.log('[COMPLETE] Pipeline execution finished successfully.');
 }
 
-run().catch((err) => {
-  console.error('[UNHANDLED ERROR]', err);
-  process.exit(1);
-});
+run()
+  .catch((err) => {
+    console.error('[UNHANDLED ERROR]', err);
+    process.exit(1);
+  })
+  .finally(() => {
+    // Force exact exit so lingering SMTP/HTTP sockets don't keep the process alive
+    setTimeout(() => process.exit(0), 500).unref();
+    transporter.close();
+  });
