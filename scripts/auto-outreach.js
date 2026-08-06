@@ -53,15 +53,23 @@ const EMAIL_VARIATIONS = [
 ];
 
 // Domains to exclude (search engine / social media / marketplace platforms)
-const EXCLUDED_DOMAINS = ['myshopify.com', 'shopify.com', 'google.com', 'instagram.com', 'facebook.com', 'youtube.com', 'tiktok.com', 'twitter.com', 'x.com', 'amazon.com', 'etsy.com', 'walmart.com', 'pinterest.com', 'linkedin.com', 'bing.com', 'duckduckgo.com'];
+const EXCLUDED_DOMAINS = ['shopify.com', 'google.com', 'instagram.com', 'facebook.com', 'youtube.com', 'tiktok.com', 'twitter.com', 'x.com', 'amazon.com', 'etsy.com', 'walmart.com', 'pinterest.com', 'linkedin.com', 'bing.com', 'duckduckgo.com'];
 
+// Shopify platform subdomains that are not customer stores
+const NON_STORE_SUBDOMAINS = ['admin', 'apps', 'help', 'support', 'accounts', 'checkout', 'shop', 'www'];
+
+// The pipeline targets Shopify brand stores only — every query is site:myshopify.com.
+// Bing sometimes ignores the site: operator, so we hard-filter to .myshopify.com stores.
 function extractHostnames(links) {
   const domains = links
     .map(link => {
       try {
         const parsed = new URL(link);
-        const hostname = parsed.hostname.replace(/^www\./, '');
+        const hostname = parsed.hostname.replace(/^www\./, '').toLowerCase();
         if (EXCLUDED_DOMAINS.includes(hostname)) return null;
+        if (!hostname.endsWith('.myshopify.com')) return null;
+        const sub = hostname.slice(0, -'.myshopify.com'.length);
+        if (NON_STORE_SUBDOMAINS.includes(sub)) return null;
         return hostname;
       } catch {
         return null;
