@@ -42,27 +42,63 @@ const EMAIL_VARIATIONS = [
   })
 ];
 
-// Domains to exclude (search engine / social media / marketplace platforms)
-const EXCLUDED_DOMAINS = ['myshopify.com', 'shopify.com', 'google.com', 'instagram.com', 'facebook.com', 'youtube.com', 'tiktok.com', 'twitter.com', 'x.com', 'amazon.com', 'etsy.com', 'walmart.com', 'pinterest.com', 'linkedin.com', 'bing.com', 'duckduckgo.com'];
+// Known non-store Shopify subdomains to exclude
+const EXCLUDED_SUBDOMAINS = ['admin', 'apps', 'help', 'support', 'accounts', 'checkout', 'shop', 'www'];
 
-function extractHostnames(links) {
-  const domains = links
-    .map(link => {
-      try {
-        const parsed = new URL(link);
-        const hostname = parsed.hostname.replace(/^www\./, '');
-        if (EXCLUDED_DOMAINS.includes(hostname)) return null;
-        return hostname;
-      } catch {
+// Utility for retry backoff
+const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+async function withRetry(fn, retries = 2, backoffMs = 2000) {
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (attempt === retries) throw err;
+      await delay(backoffMs * attempt);
+    }
+  }
+}
+
+function extractShopifyDomains(text) {
+  if (!text) return [];
+
+  // Find all matches for *.myshopify.com
+  const matches = [...text.matchAll(/([a-zA-Z0-9-.-]+)\.myshopify\.com/gi)];
+
+  const domains = matches
+    .map(match => {
+      let fullMatch = match[0].toLowerCase();
+
+      // Ensure we clean up any leading dots or garbage if the regex captured too much
+      fullMatch = fullMatch.replace(/^[^a-z0-9]+/, '');
+
+      // Strip 'www.' if present
+      if (fullMatch.startsWith('www.')) {
+        fullMatch = fullMatch.slice(4);
+      }
+
+      // Get the subdomain part
+      const parts = fullMatch.split('.');
+      if (parts.length >= 3) {
+        // e.g. for brand.myshopify.com, parts is ['brand', 'myshopify', 'com']
+        const subdomain = parts[parts.length - 3];
+        if (EXCLUDED_SUBDOMAINS.includes(subdomain)) {
+          return null;
+        }
+      } else {
+        // It's just myshopify.com or .myshopify.com
         return null;
       }
+
+      return fullMatch;
     })
     .filter(Boolean);
+
   return [...new Set(domains)];
 }
 
-// Fetch Brand Domains via Bing RSS (primary) — free, honors site: operator, works from datacenter IPs
-async function fetchBrandDomains(query) {
+// Fetch Brand Domains via Bing RSS — free, honors site: operator, works from datacenter IPs
+async function searchBingRSS(query) {
   try {
     const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss`;
     const response = await axios.get(url, {
@@ -71,41 +107,29 @@ async function fetchBrandDomains(query) {
         'Cookie': 'SRCHHPGUSR=SRCHLANG=en; _EDGE_S=mkt=en-us',
         'Accept-Language': 'en-US,en;q=0.9'
       },
-      timeout: 15000
+      timeout: 10000
     });
 
     const xml = response.data;
     if (!xml) return [];
 
-    // Bing RSS returns <item><title>...</title><link>...</link></item> blocks
-    const items = [...xml.matchAll(/<item>[\s\S]*?<link>(https?:\/\/[^<]+)<\/link>/g)]
-      .map(m => m[1])
-      .filter(link => link.includes('bing.com') === false);
-
-    const bingDomains = extractHostnames(items);
-    if (bingDomains.length > 0) {
-      console.log(`[BING] Query "${query}" found ${bingDomains.length} domains.`);
-      return bingDomains;
-    }
-
-    // Fallback: DuckDuckGo HTML scrape
-    console.log(`[FALLBACK] Bing returned nothing for "${query}", trying DuckDuckGo.`);
-    return await fetchBrandDomainsDuckDuckGo(query);
+    const domains = extractShopifyDomains(xml);
+    return domains;
   } catch (error) {
-    console.error(`[SEARCH ERROR] Query "${query}" failed:`, error.message);
+    console.error(`[BING ERROR] Query "${query}" failed:`, error.message);
     return [];
   }
 }
 
-// DuckDuckGo HTML fallback
-async function fetchBrandDomainsDuckDuckGo(query) {
+// DuckDuckGo HTML scrape
+async function searchDuckDuckGo(query) {
   try {
     const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=us-en`;
     const response = await axios.get(url, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36'
       },
-      timeout: 15000
+      timeout: 10000
     });
 
     const html = response.data;
@@ -117,22 +141,85 @@ async function fetchBrandDomainsDuckDuckGo(query) {
       return [];
     }
 
-    const regex = /href="\/\/duckduckgo\.com\/l\/\?uddg=([^&"]+)/g;
-    let match;
-    const rawLinks = [];
-    while ((match = regex.exec(html)) !== null) {
-      try {
-        rawLinks.push(decodeURIComponent(match[1]));
-      } catch {
-        // ignore decode errors
-      }
-    }
-
-    return extractHostnames(rawLinks);
+    const domains = extractShopifyDomains(html);
+    return domains;
   } catch (error) {
     console.error(`[DDG ERROR] Query "${query}" failed:`, error.message);
     return [];
   }
+}
+
+// SearXNG Instance Pool Search (Free, Keyless, Resilient)
+async function searchSearXNG(query) {
+  try {
+    const res = await axios.get("https://searx.space/data/instances.json", { timeout: 10000 });
+    const instances = res.data.instances;
+
+    // Select instances configured as normal networks to avoid blocked darknets etc.
+    const validUrls = Object.keys(instances).filter(url =>
+        instances[url].network_type === 'normal'
+    );
+
+    if (validUrls.length === 0) return [];
+
+    // Randomize to spread the load across the public network
+    validUrls.sort(() => Math.random() - 0.5);
+
+    let allDomains = [];
+    let successCount = 0;
+
+    // Attempt up to 3 instances for robust aggregation
+    for (const url of validUrls) {
+      if (successCount >= 3) break;
+
+      try {
+        const searchUrl = `${url}search?q=${encodeURIComponent(query)}&format=json`;
+        const sRes = await axios.get(searchUrl, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36' },
+          timeout: 4000
+        });
+
+        if (sRes.data && sRes.data.results) {
+           const textBlob = JSON.stringify(sRes.data.results);
+           const domains = extractShopifyDomains(textBlob);
+           allDomains.push(...domains);
+           successCount++;
+        }
+      } catch(e) {
+        // Quiet fail for single instances; this is normal in decentralized networks
+      }
+    }
+
+    return [...new Set(allDomains)];
+  } catch (error) {
+    console.error(`[SEARXNG ERROR] Instance pool fetch failed:`, error.message);
+    return [];
+  }
+}
+
+async function multiProviderSearch(query) {
+  console.log(`[SEARCH] Querying multi-provider pipeline for: "${query}"`);
+
+  const allDomains = [];
+
+  // Source 1: SearXNG
+  const searxngDomains = await withRetry(() => searchSearXNG(query), 2, 2000);
+  console.log(`  -> [SEARXNG] returned ${searxngDomains?.length || 0} domains`);
+  if (searxngDomains) allDomains.push(...searxngDomains);
+
+  // Source 2: Bing RSS
+  const bingDomains = await withRetry(() => searchBingRSS(query), 2, 2000);
+  console.log(`  -> [BING RSS] returned ${bingDomains?.length || 0} domains`);
+  if (bingDomains) allDomains.push(...bingDomains);
+
+  // Source 3: DuckDuckGo HTML
+  const ddgDomains = await withRetry(() => searchDuckDuckGo(query), 2, 2000);
+  console.log(`  -> [DUCKDUCKGO] returned ${ddgDomains?.length || 0} domains`);
+  if (ddgDomains) allDomains.push(...ddgDomains);
+
+  const unique = [...new Set(allDomains)];
+  console.log(`  -> [AGGREGATE] Total unique domains for query: ${unique.length}`);
+  return unique;
 }
 
 // Main Workflow Engine
@@ -149,12 +236,12 @@ async function run() {
   let rawDomains = [];
   for (let i = 0; i < queries.length; i++) {
     const q = queries[i];
-    const found = await fetchBrandDomains(q);
+    const found = await multiProviderSearch(q);
     rawDomains.push(...found);
 
     // Small delay between queries to avoid getting blocked
     if (i < queries.length - 1) {
-      await new Promise(resolve => setTimeout(resolve, 2000));
+      await delay(2000);
     }
   }
 
