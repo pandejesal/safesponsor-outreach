@@ -3,12 +3,10 @@
 This repository hosts the 100% cloud-automated outbound cold outreach engine for [SafeSponsor AI](https://safe-sponsor-ai.vercel.app/).
 
 ## Required GitHub Actions Secrets
-Configure these 4 secrets in **Settings ➔ Secrets and variables ➔ Actions**:
+Configure these 2 secrets in **Settings ➔ Secrets and variables ➔ Actions**:
 
 1. `GMAIL_USER`: The sender email address (e.g. `safesponsor.ai@gmail.com`).
 2. `GMAIL_APP_PASS`: 16-character Google App Password (generated via Google Account ➔ Security ➔ App Passwords).
-3. `GOOGLE_API_KEY`: API Key from Google Cloud Console with Custom Search API enabled.
-4. `GOOGLE_CX`: Search Engine ID from Google Programmable Search Engine.
 
 ## Operational Features
 - Targets active e-commerce brands on Shopify.
