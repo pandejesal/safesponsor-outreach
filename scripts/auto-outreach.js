@@ -4,16 +4,14 @@ import nodemailer from 'nodemailer';
 // Environment Variables
 const GMAIL_USER = process.env.GMAIL_USER;
 const GMAIL_APP_PASS = process.env.GMAIL_APP_PASS;
-const GOOGLE_API_KEY = process.env.GOOGLE_API_KEY;
-const GOOGLE_CX = process.env.GOOGLE_CX;
 
 // Rate Limits
 const MAX_EMAILS_PER_DAY = 40;
 const DELAY_BETWEEN_EMAILS_MS = 120000; // 2 minutes
 
 // Validate Required Environment Variables
-if (!GMAIL_USER || !GMAIL_APP_PASS || !GOOGLE_API_KEY || !GOOGLE_CX) {
-  console.error('[FATAL] Missing required environment variables (GMAIL_USER, GMAIL_APP_PASS, GOOGLE_API_KEY, GOOGLE_CX). Exiting.');
+if (!GMAIL_USER || !GMAIL_APP_PASS) {
+  console.error('[FATAL] Missing required environment variables (GMAIL_USER, GMAIL_APP_PASS). Exiting.');
   process.exit(1);
 }
 
@@ -44,18 +42,35 @@ const EMAIL_VARIATIONS = [
   })
 ];
 
-// Fetch Brand Domains via Official Google Custom Search API
+// Fetch Brand Domains via DuckDuckGo HTML Scrape
 async function fetchBrandDomains(query) {
   try {
-    const url = `https://www.googleapis.com/customsearch/v1?key=${GOOGLE_API_KEY}&cx=${GOOGLE_CX}&q=${encodeURIComponent(query)}`;
-    const response = await axios.get(url);
+    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+    const response = await axios.get(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36'
+      }
+    });
 
-    if (!response.data.items) return [];
+    const html = response.data;
+    if (!html) return [];
 
-    const domains = response.data.items
-      .map(item => {
+    const regex = /href="\/\/duckduckgo\.com\/l\/\?uddg=([^&"]+)/g;
+    let match;
+    const rawLinks = [];
+    while ((match = regex.exec(html)) !== null) {
+      try {
+        const decoded = decodeURIComponent(match[1]);
+        rawLinks.push(decoded);
+      } catch {
+        // ignore decode errors
+      }
+    }
+
+    const domains = rawLinks
+      .map(link => {
         try {
-          const parsed = new URL(item.link);
+          const parsed = new URL(link);
           const hostname = parsed.hostname.replace(/^www\./, '');
           // Exclude search engine and social media domains
           if (['myshopify.com', 'shopify.com', 'google.com', 'instagram.com', 'facebook.com', 'youtube.com', 'tiktok.com', 'twitter.com', 'x.com', 'amazon.com', 'etsy.com', 'walmart.com', 'pinterest.com', 'linkedin.com'].includes(hostname)) {
@@ -68,9 +83,9 @@ async function fetchBrandDomains(query) {
       })
       .filter(Boolean);
 
-    return domains;
+    return [...new Set(domains)];
   } catch (error) {
-    console.error(`[SEARCH ERROR] Query "${query}" failed:`, error.response?.data?.error?.message || error.message);
+    console.error(`[SEARCH ERROR] Query "${query}" failed:`, error.message);
     return [];
   }
 }
@@ -87,16 +102,22 @@ async function run() {
   ];
 
   let rawDomains = [];
-  for (const q of queries) {
+  for (let i = 0; i < queries.length; i++) {
+    const q = queries[i];
     const found = await fetchBrandDomains(q);
     rawDomains.push(...found);
+
+    // Small delay between queries to avoid getting blocked
+    if (i < queries.length - 1) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
   }
 
   const uniqueDomains = [...new Set(rawDomains)].slice(0, MAX_EMAILS_PER_DAY);
   console.log(`[DISCOVERY] Collected ${uniqueDomains.length} unique brand domains for today's run.`);
 
   if (uniqueDomains.length === 0) {
-    console.log('[INFO] No domains found today. Check GOOGLE_API_KEY and GOOGLE_CX settings.');
+    console.log('[INFO] No domains found today.');
     return;
   }
 
