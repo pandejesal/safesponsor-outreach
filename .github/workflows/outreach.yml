@@ -20,6 +20,13 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
+      - name: Restore Outreach State
+        uses: actions/download-artifact@v4
+        with:
+          name: outreach-state
+          path: .
+        continue-on-error: true
+
       - name: Install Dependencies
         run: npm ci
 
@@ -28,3 +35,11 @@ jobs:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASS: ${{ secrets.GMAIL_APP_PASS }}
         run: node scripts/auto-outreach.js
+
+      - name: Persist Outreach State
+        uses: actions/upload-artifact@v4
+        with:
+          name: outreach-state
+          path: .outreach-state.json
+          if-no-files-found: ignore
+        continue-on-error: true
