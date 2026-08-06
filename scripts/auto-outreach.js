@@ -42,50 +42,95 @@ const EMAIL_VARIATIONS = [
   })
 ];
 
-// Fetch Brand Domains via DuckDuckGo HTML Scrape
+// Domains to exclude (search engine / social media / marketplace platforms)
+const EXCLUDED_DOMAINS = ['myshopify.com', 'shopify.com', 'google.com', 'instagram.com', 'facebook.com', 'youtube.com', 'tiktok.com', 'twitter.com', 'x.com', 'amazon.com', 'etsy.com', 'walmart.com', 'pinterest.com', 'linkedin.com', 'bing.com', 'duckduckgo.com'];
+
+function extractHostnames(links) {
+  const domains = links
+    .map(link => {
+      try {
+        const parsed = new URL(link);
+        const hostname = parsed.hostname.replace(/^www\./, '');
+        if (EXCLUDED_DOMAINS.includes(hostname)) return null;
+        return hostname;
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+  return [...new Set(domains)];
+}
+
+// Fetch Brand Domains via Bing RSS (primary) — free, honors site: operator, works from datacenter IPs
 async function fetchBrandDomains(query) {
   try {
-    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+    const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss`;
+    const response = await axios.get(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36',
+        'Cookie': 'SRCHHPGUSR=SRCHLANG=en; _EDGE_S=mkt=en-us',
+        'Accept-Language': 'en-US,en;q=0.9'
+      },
+      timeout: 15000
+    });
+
+    const xml = response.data;
+    if (!xml) return [];
+
+    // Bing RSS returns <item><title>...</title><link>...</link></item> blocks
+    const items = [...xml.matchAll(/<item>[\s\S]*?<link>(https?:\/\/[^<]+)<\/link>/g)]
+      .map(m => m[1])
+      .filter(link => link.includes('bing.com') === false);
+
+    const bingDomains = extractHostnames(items);
+    if (bingDomains.length > 0) {
+      console.log(`[BING] Query "${query}" found ${bingDomains.length} domains.`);
+      return bingDomains;
+    }
+
+    // Fallback: DuckDuckGo HTML scrape
+    console.log(`[FALLBACK] Bing returned nothing for "${query}", trying DuckDuckGo.`);
+    return await fetchBrandDomainsDuckDuckGo(query);
+  } catch (error) {
+    console.error(`[SEARCH ERROR] Query "${query}" failed:`, error.message);
+    return [];
+  }
+}
+
+// DuckDuckGo HTML fallback
+async function fetchBrandDomainsDuckDuckGo(query) {
+  try {
+    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}&kl=us-en`;
     const response = await axios.get(url, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36'
-      }
+      },
+      timeout: 15000
     });
 
     const html = response.data;
     if (!html) return [];
+
+    // If DDG served a bot-challenge page, it contains no real results
+    if (html.includes('anomaly') || !html.includes('uddg=')) {
+      console.log('[WARN] DuckDuckGo served a bot-challenge page; skipping.');
+      return [];
+    }
 
     const regex = /href="\/\/duckduckgo\.com\/l\/\?uddg=([^&"]+)/g;
     let match;
     const rawLinks = [];
     while ((match = regex.exec(html)) !== null) {
       try {
-        const decoded = decodeURIComponent(match[1]);
-        rawLinks.push(decoded);
+        rawLinks.push(decodeURIComponent(match[1]));
       } catch {
         // ignore decode errors
       }
     }
 
-    const domains = rawLinks
-      .map(link => {
-        try {
-          const parsed = new URL(link);
-          const hostname = parsed.hostname.replace(/^www\./, '');
-          // Exclude search engine and social media domains
-          if (['myshopify.com', 'shopify.com', 'google.com', 'instagram.com', 'facebook.com', 'youtube.com', 'tiktok.com', 'twitter.com', 'x.com', 'amazon.com', 'etsy.com', 'walmart.com', 'pinterest.com', 'linkedin.com'].includes(hostname)) {
-            return null;
-          }
-          return hostname;
-        } catch {
-          return null;
-        }
-      })
-      .filter(Boolean);
-
-    return [...new Set(domains)];
+    return extractHostnames(rawLinks);
   } catch (error) {
-    console.error(`[SEARCH ERROR] Query "${query}" failed:`, error.message);
+    console.error(`[DDG ERROR] Query "${query}" failed:`, error.message);
     return [];
   }
 }
