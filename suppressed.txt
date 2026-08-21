@@ -1,0 +1,5 @@
+# Suppression list — one email per line. Add any address that replied
+# 'stop' / 'unsubscribe' / complained. Emails here are never contacted again.
+# This file is version-controlled AND persisted as a GitHub Actions artifact
+# between runs (the workflow uploads the latest copy after each run), so edits
+# made to the repo copy are picked up on the next run.
